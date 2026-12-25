@@ -8,6 +8,46 @@ from unittest.mock import MagicMock, patch
 import aqicheck
 
 
+class TestTerminalSanitization(unittest.TestCase):
+    def test_removes_ansi_escape_sequences(self):
+        value = "Good\x1b[31m\x1b]0;Pwned\x07"
+
+        self.assertEqual(aqicheck.sanitize_terminal_text(value), "Good")
+
+    def test_removes_control_characters(self):
+        value = "94105\x00\x08BAD"
+
+        self.assertEqual(aqicheck.sanitize_terminal_text(value), "94105BAD")
+
+    def test_process_aqi_data_sanitizes_external_values(self):
+        response_data = [
+            {
+                "ParameterName": "PM2.5",
+                "AQI": 105,
+                "Category": {
+                    "Number": 3,
+                    "Name": "Good\x1b[31mUnhealthy",
+                },
+                "HourObserved": 11,
+                "LocalTimeZone": "PST\x1b]0;Pwned\x07",
+            }
+        ]
+
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            aqicheck.process_aqi_data(
+                response_data,
+                "94105\x1b[2J",
+                0,
+            )
+
+        output = stdout.getvalue()
+        self.assertNotIn("\x1b", output)
+        self.assertIn("94105", output)
+        self.assertIn("GoodUnhealthy", output)
+        self.assertIn("PST", output)
+
+
 class TestAqiCheckConfiguration(unittest.TestCase):
     def test_missing_config_file_writes_stderr_and_exits(self):
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -26,6 +26,7 @@ Configuration:
 
 import configparser
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, NoReturn, Optional, Tuple, cast
@@ -65,8 +66,30 @@ AQI_COLOR_RANGES = [
 # File permissions
 SECURE_FILE_MODE = 0o600
 
+ANSI_ESCAPE_PATTERN = re.compile(
+    r"\x1B(?:"
+    r"\[[0-?]*[ -/]*[@-~]|"
+    r"\][^\x07]*(?:\x07|\x1B\\)|"
+    r"[PX^_][^\x1B]*(?:\x1B\\)|"
+    r"[@-_]"
+    r")"
+)
+
 proxies: Dict[str, str] = {}
 # proxies = {'http': 'http://localhost:9191', 'https': 'http://localhost:9191'}
+
+
+def sanitize_terminal_text(value: object) -> str:
+    """Remove terminal control sequences from text before writing to a terminal."""
+    text = str(value)
+    text = ANSI_ESCAPE_PATTERN.sub("", text)
+    return "".join(
+        character
+        for character in text
+        if ord(character) >= 32
+        and ord(character) != 127
+        and not 128 <= ord(character) <= 159
+    )
 
 
 def get_aqi_color(value: int) -> str:
@@ -78,7 +101,10 @@ def get_aqi_color(value: int) -> str:
 
 
 def print_error(message: str) -> None:
-    print(f"[{colored(CROSS_MARK, 'red')}] {message}", file=sys.stderr)
+    print(
+        f"[{colored(CROSS_MARK, 'red')}] {sanitize_terminal_text(message)}",
+        file=sys.stderr,
+    )
 
 
 def fail(message: str) -> NoReturn:
@@ -162,6 +188,7 @@ def process_aqi_data(
     response_data: list, zipcode: str, threshold: int
 ) -> None:
     """Process and display AQI data from API response."""
+    zipcode = sanitize_terminal_text(zipcode)
     if not isinstance(response_data, list):
         fail(f"Unexpected AQI response format for zipcode {zipcode}")
 
@@ -202,6 +229,8 @@ def process_aqi_data(
     if category_number >= threshold:
         aqi_color = get_aqi_color(aqi_value)
         colored_value = cast(Any, aqi_color)
+        category_name = sanitize_terminal_text(category_name)
+        observed_suffix = sanitize_terminal_text(observed_suffix)
         message = (
             f"[{colored(aqi_value, colored_value)}] "
             f"AirNow reports AQI for {zipcode} is "

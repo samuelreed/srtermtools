@@ -12,6 +12,11 @@
 
 set -e  # Exit on error
 
+SSDEEP_VERSION="2.14.1"
+SSDEEP_ARCHIVE="ssdeep-${SSDEEP_VERSION}.tar.gz"
+SSDEEP_RELEASE_URL="https://github.com/ssdeep-project/ssdeep/releases/download/release-${SSDEEP_VERSION}/${SSDEEP_ARCHIVE}"
+SSDEEP_SHA256="ff2eabc78106f009b4fb2def2d76fb0ca9e12acf624cbbfad9b3eb390d931313"
+
 # Colors for output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -135,30 +140,58 @@ install_redhat() {
 # Build ssdeep from source (fallback)
 install_from_source() {
     print_info "Building ssdeep from source..."
-    
-    TMPDIR=$(mktemp -d)
-    cd "$TMPDIR"
-    
-    print_info "Downloading ssdeep 2.14.1..."
-    curl -L -o ssdeep.tar.gz https://github.com/ssdeep-project/ssdeep/releases/download/release-2.14.1/ssdeep-2.14.1.tar.gz
-    
+
+    local work_dir
+    work_dir=$(mktemp -d)
+    trap 'rm -rf "$work_dir"' EXIT
+    cd "$work_dir"
+
+    print_info "Downloading ssdeep ${SSDEEP_VERSION}..."
+    curl --fail --location --proto '=https' --tlsv1.2 \
+        --output "$SSDEEP_ARCHIVE" "$SSDEEP_RELEASE_URL"
+
+    if command_exists sha256sum; then
+        actual_sha256=$(sha256sum "$SSDEEP_ARCHIVE" | awk '{print $1}')
+    elif command_exists shasum; then
+        actual_sha256=$(shasum -a 256 "$SSDEEP_ARCHIVE" | awk '{print $1}')
+    else
+        print_error "Neither sha256sum nor shasum is available"
+        exit 1
+    fi
+
+    if [[ "$actual_sha256" != "$SSDEEP_SHA256" ]]; then
+        print_error "SHA-256 verification failed for ${SSDEEP_ARCHIVE}"
+        print_error "Expected ${SSDEEP_SHA256}"
+        print_error "Received ${actual_sha256}"
+        exit 1
+    fi
+    print_info "SHA-256 verified: ${actual_sha256}"
+
+    while IFS= read -r archive_entry; do
+        case "$archive_entry" in
+            /*|../*|*/../*|*/..)
+                print_error "Unsafe path in source archive: ${archive_entry}"
+                exit 1
+                ;;
+        esac
+    done < <(tar -tzf "$SSDEEP_ARCHIVE")
+
     print_info "Extracting..."
-    tar xzf ssdeep.tar.gz
-    cd ssdeep-2.14.1
-    
+    tar xzf "$SSDEEP_ARCHIVE"
+    cd "ssdeep-${SSDEEP_VERSION}"
+
     print_info "Configuring and building..."
     ./configure
     make
     sudo make install
-    
+
     # Update library cache on Linux
     if [[ "$(detect_os)" != "macos" ]]; then
         sudo ldconfig
     fi
-    
+
     cd -
-    rm -rf "$TMPDIR"
-    
+
     print_info "ssdeep built and installed from source"
 }
 
@@ -183,26 +216,26 @@ install_python_package() {
 
     # First, try regular pip install. If this fails with externally-managed-environment,
     # fall back to --user, then --break-system-packages.
-    if ! INSTALL_OUTPUT=$("$PYTHON_CMD" -m pip install ssdeep 2>&1); then
+    if ! INSTALL_OUTPUT=$("$PYTHON_CMD" -m pip install "ssdeep==3.4" 2>&1); then
         if echo "$INSTALL_OUTPUT" | grep -q "externally-managed-environment"; then
             print_warning "Externally managed Python environment detected"
             print_info "Trying with --user flag..."
-            if ! "$PYTHON_CMD" -m pip install --user ssdeep; then
+            if ! "$PYTHON_CMD" -m pip install --user "ssdeep==3.4"; then
                 print_warning "Failed with --user, trying --break-system-packages..."
-                "$PYTHON_CMD" -m pip install --break-system-packages ssdeep
+                "$PYTHON_CMD" -m pip install --break-system-packages "ssdeep==3.4"
             fi
         else
             # pyenv + modern pip/setuptools can fail with ssdeep's legacy build metadata.
             # Retry on macOS with local build tooling and no build isolation.
             if [[ "$(detect_os)" == "macos" ]]; then
                 print_warning "Initial install failed. Retrying with no build isolation..."
-                "$PYTHON_CMD" -m pip install setuptools wheel six cffi
+                "$PYTHON_CMD" -m pip install "setuptools<82" wheel six cffi
 
                 BREW_PREFIX=$(brew --prefix)
                 if CFLAGS="-I${BREW_PREFIX}/include" \
                    LDFLAGS="-L${BREW_PREFIX}/lib" \
                    CPPFLAGS="-I${BREW_PREFIX}/include" \
-                   "$PYTHON_CMD" -m pip install --no-build-isolation ssdeep; then
+                   "$PYTHON_CMD" -m pip install --no-build-isolation "ssdeep==3.4"; then
                     print_info "Python ssdeep package installed successfully"
                     return 0
                 fi
@@ -211,7 +244,7 @@ install_python_package() {
             print_error "Failed to install Python ssdeep package"
             echo "$INSTALL_OUTPUT"
             print_info "If you're using a virtual environment, activate it and run:"
-            echo "  CFLAGS=\"-I\$(brew --prefix)/include\" LDFLAGS=\"-L\$(brew --prefix)/lib\" \"$PYTHON_CMD\" -m pip install --no-build-isolation ssdeep"
+            echo "  CFLAGS=\"-I\$(brew --prefix)/include\" LDFLAGS=\"-L\$(brew --prefix)/lib\" \"$PYTHON_CMD\" -m pip install --no-build-isolation ssdeep==3.4"
             exit 1
         fi
     fi
@@ -257,7 +290,7 @@ main() {
             print_error "Unsupported operating system: $OSTYPE"
             print_info "Please install ssdeep manually:"
             echo "  1. Install libfuzzy/ssdeep system library"
-            echo "  2. Run: python3 -m pip install ssdeep"
+            echo "  2. Run: python3 -m pip install ssdeep==3.4"
             exit 1
             ;;
     esac
@@ -285,7 +318,7 @@ main() {
         echo "  4. Try installing in a virtual environment:"
         echo "     python3 -m venv venv"
         echo "     source venv/bin/activate"
-        echo "     python -m pip install ssdeep"
+        echo "     python -m pip install ssdeep==3.4"
         exit 1
     fi
 }
